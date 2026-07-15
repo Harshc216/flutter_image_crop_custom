@@ -8,3 +8,4 @@ export 'src/widgets/crop_toolbar.dart';
 export 'src/widgets/image_crop_view.dart';
 export 'src/image_crop_controller.dart';
 export 'src/utils/constants.dart';
+export 'src/widgets/image_crop_screens.dart';

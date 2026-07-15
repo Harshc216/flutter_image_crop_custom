@@ -95,6 +95,14 @@ class ImageCropController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Swaps the current aspect ratio (e.g. from landscape 16:9 to portrait 9:16).
+  void flipAspectRatio() {
+    if (!isLoaded || _aspectRatio == null || _aspectRatio == 1.0) return;
+    _aspectRatio = 1.0 / _aspectRatio!;
+    resetCropRect();
+    notifyListeners();
+  }
+
   /// Rotates the image visually by 90 degrees clockwise.
   void rotateClockwise() {
     if (!isLoaded) return;

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
@@ -61,12 +62,31 @@ class ImageCropView extends StatefulWidget {
 }
 
 class _ImageCropViewState extends State<ImageCropView> {
-  int _activeHandle = -1; // -1 = none, 0 = TL, 1 = TR, 2 = BL, 3 = BR, 4 = center/pan
+  double _scale = 1.0;
+  Offset _translation = Offset.zero;
+  int _activeHandle = -1; // -1 = none, 0 = TL, 1 = TR, 2 = BL, 3 = BR, 4 = center/pan, 5 = zoom/pan image
+
+  Offset _dragStartFocalPoint = Offset.zero;
+  Rect _dragStartCropRect = Rect.zero;
+  double _dragStartScale = 1.0;
+  Offset _dragStartTranslation = Offset.zero;
+
+  Rect? _normalizedViewportCropRect;
+  int? _lastRotation;
+  double? _lastAspectRatio;
+  bool _isUpdatingFromGesture = false;
 
   @override
   void initState() {
     super.initState();
     _loadImage();
+    widget.controller.addListener(_handleControllerUpdate);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_handleControllerUpdate);
+    super.dispose();
   }
 
   @override
@@ -96,10 +116,51 @@ class _ImageCropViewState extends State<ImageCropView> {
     });
   }
 
+  void _handleControllerUpdate() {
+    if (widget.controller.isLoaded) {
+      if (!_isUpdatingFromGesture ||
+          _lastRotation != widget.controller.rotation ||
+          _lastAspectRatio != widget.controller.aspectRatio) {
+        setState(() {
+          _scale = 1.0;
+          _translation = Offset.zero;
+          _lastRotation = widget.controller.rotation;
+          _lastAspectRatio = widget.controller.aspectRatio;
+          _normalizedViewportCropRect = widget.controller.normalizedCropRect;
+        });
+      }
+    }
+  }
+
+  (double, Offset) _clampScaleAndTranslation(
+    double newScale,
+    Offset newTranslation,
+    Rect cropRect,
+    Rect displayRect,
+  ) {
+    double minScale = math.max(
+      cropRect.width / displayRect.width,
+      cropRect.height / displayRect.height,
+    );
+    double scale = newScale.clamp(minScale, 8.0);
+
+    double imgW = displayRect.width * scale;
+    double imgH = displayRect.height * scale;
+
+    double maxTx = cropRect.left - displayRect.center.dx + imgW / 2;
+    double minTx = cropRect.right - displayRect.center.dx - imgW / 2;
+    double maxTy = cropRect.top - displayRect.center.dy + imgH / 2;
+    double minTy = cropRect.bottom - displayRect.center.dy - imgH / 2;
+
+    double tx = newTranslation.dx.clamp(minTx, maxTx);
+    double ty = newTranslation.dy.clamp(minTy, maxTy);
+
+    return (scale, Offset(tx, ty));
+  }
+
   int _getHitHandle(Offset localPosition, Rect cropRect) {
     const double hitLimit = CropConstants.handleSize;
 
-    // Check corner distances
     if ((localPosition - Offset(cropRect.left, cropRect.top)).distance < hitLimit) {
       return 0; // Top-Left
     }
@@ -112,7 +173,6 @@ class _ImageCropViewState extends State<ImageCropView> {
     if ((localPosition - Offset(cropRect.right, cropRect.bottom)).distance < hitLimit) {
       return 3; // Bottom-Right
     }
-    // Check if inside the crop rect for panning
     if (cropRect.contains(localPosition)) {
       return 4; // Center
     }
@@ -120,55 +180,110 @@ class _ImageCropViewState extends State<ImageCropView> {
     return -1;
   }
 
-  void _onDragStart(DragStartDetails details, Rect cropRect) {
-    setState(() {
-      _activeHandle = _getHitHandle(details.localPosition, cropRect);
-    });
-  }
+  void _onScaleStart(ScaleStartDetails details, Rect cropRect) {
+    _isUpdatingFromGesture = true;
+    _dragStartFocalPoint = details.localFocalPoint;
+    _dragStartCropRect = cropRect;
+    _dragStartScale = _scale;
+    _dragStartTranslation = _translation;
 
-  void _onDragUpdate(DragUpdateDetails details, Rect cropRect, Rect displayRect, double? aspectRatio) {
-    if (_activeHandle == -1) return;
-
-    double left = cropRect.left;
-    double top = cropRect.top;
-    double right = cropRect.right;
-    double bottom = cropRect.bottom;
-
-    final double dx = details.delta.dx;
-    final double dy = details.delta.dy;
-
-    if (_activeHandle == 4) {
-      // Panning/Moving the entire crop area
-      left += dx;
-      right += dx;
-      top += dy;
-      bottom += dy;
-
-      // Bound boundaries checking
-      if (left < displayRect.left) {
-        final double width = right - left;
-        left = displayRect.left;
-        right = left + width;
-      }
-      if (right > displayRect.right) {
-        final double width = right - left;
-        right = displayRect.right;
-        left = right - width;
-      }
-      if (top < displayRect.top) {
-        final double height = bottom - top;
-        top = displayRect.top;
-        bottom = top + height;
-      }
-      if (bottom > displayRect.bottom) {
-        final double height = bottom - top;
-        bottom = displayRect.bottom;
-        top = bottom - height;
+    if (details.pointerCount == 1) {
+      _activeHandle = _getHitHandle(details.localFocalPoint, cropRect);
+      if (_activeHandle == -1) {
+        _activeHandle = 5; // Drag outside -> Pan the image
       }
     } else {
-      // Resize handles
+      _activeHandle = 5; // Multi-touch -> Zoom/pan image
+    }
+    setState(() {});
+  }
+
+  void _onScaleUpdate(
+    ScaleUpdateDetails details,
+    Rect displayRect,
+    double? aspectRatio,
+  ) {
+    if (_activeHandle == -1) return;
+
+    final Offset delta = details.localFocalPoint - _dragStartFocalPoint;
+
+    // 1. Image zooming/panning
+    if (_activeHandle == 5 || details.pointerCount > 1) {
+      double newScale = _dragStartScale * details.scale;
+      Offset newTranslation = _dragStartTranslation + delta;
+
+      final (clampedScale, clampedTranslation) = _clampScaleAndTranslation(
+        newScale,
+        newTranslation,
+        _dragStartCropRect,
+        displayRect,
+      );
+
+      setState(() {
+        _scale = clampedScale;
+        _translation = clampedTranslation;
+      });
+
+      final double imgW = displayRect.width * _scale;
+      final double imgH = displayRect.height * _scale;
+      final double imgL = displayRect.center.dx + _translation.dx - imgW / 2;
+      final double imgT = displayRect.center.dy + _translation.dy - imgH / 2;
+      final Rect imageBounds = Rect.fromLTWH(imgL, imgT, imgW, imgH);
+
+      final double cropL_img = (_dragStartCropRect.left - imageBounds.left) / imageBounds.width;
+      final double cropT_img = (_dragStartCropRect.top - imageBounds.top) / imageBounds.height;
+      final double cropW_img = _dragStartCropRect.width / imageBounds.width;
+      final double cropH_img = _dragStartCropRect.height / imageBounds.height;
+
+      widget.controller.updateNormalizedCropRect(
+        Rect.fromLTWH(cropL_img, cropT_img, cropW_img, cropH_img),
+      );
+      return;
+    }
+
+    // 2. Crop rectangle resizing/moving
+    double left = _dragStartCropRect.left;
+    double top = _dragStartCropRect.top;
+    double right = _dragStartCropRect.right;
+    double bottom = _dragStartCropRect.bottom;
+
+    final double imgW = displayRect.width * _scale;
+    final double imgH = displayRect.height * _scale;
+    final double imgL = displayRect.center.dx + _translation.dx - imgW / 2;
+    final double imgT = displayRect.center.dy + _translation.dy - imgH / 2;
+    final Rect imageBounds = Rect.fromLTWH(imgL, imgT, imgW, imgH);
+
+    if (_activeHandle == 4) {
+      left += delta.dx;
+      right += delta.dx;
+      top += delta.dy;
+      bottom += delta.dy;
+
+      if (left < imageBounds.left) {
+        final double w = right - left;
+        left = imageBounds.left;
+        right = left + w;
+      }
+      if (right > imageBounds.right) {
+        final double w = right - left;
+        right = imageBounds.right;
+        left = right - w;
+      }
+      if (top < imageBounds.top) {
+        final double h = bottom - top;
+        top = imageBounds.top;
+        bottom = top + h;
+      }
+      if (bottom > imageBounds.bottom) {
+        final double h = bottom - top;
+        bottom = imageBounds.bottom;
+        top = bottom - h;
+      }
+    } else {
+      final double dx = delta.dx;
+      final double dy = delta.dy;
+
       if (aspectRatio != null) {
-        // Locked aspect ratio resizing
         switch (_activeHandle) {
           case 0: // Top-Left
             final double baseDelta = (dx + dy) / 2;
@@ -192,7 +307,6 @@ class _ImageCropViewState extends State<ImageCropView> {
             break;
         }
       } else {
-        // Freeform resizing
         switch (_activeHandle) {
           case 0: // Top-Left
             left += dx;
@@ -213,40 +327,48 @@ class _ImageCropViewState extends State<ImageCropView> {
         }
       }
 
-      // Constrain coordinates to image frame with min boundaries
-      left = left.clamp(displayRect.left, displayRect.right - CropConstants.minCropSize);
-      right = right.clamp(left + CropConstants.minCropSize, displayRect.right);
-      top = top.clamp(displayRect.top, displayRect.bottom - CropConstants.minCropSize);
-      bottom = bottom.clamp(top + CropConstants.minCropSize, displayRect.bottom);
+      left = left.clamp(imageBounds.left, imageBounds.right - CropConstants.minCropSize);
+      right = right.clamp(left + CropConstants.minCropSize, imageBounds.right);
+      top = top.clamp(imageBounds.top, imageBounds.bottom - CropConstants.minCropSize);
+      bottom = bottom.clamp(top + CropConstants.minCropSize, imageBounds.bottom);
 
-      // Adjust for aspect ratio limits after clamp
       if (aspectRatio != null) {
         double w = right - left;
         double h = w / aspectRatio;
 
-        if (top + h <= displayRect.bottom) {
+        if (top + h <= imageBounds.bottom) {
           bottom = top + h;
         } else {
-          // Fit height and compute matching width
-          h = displayRect.bottom - top;
+          h = imageBounds.bottom - top;
           w = h * aspectRatio;
           right = left + w;
         }
       }
     }
 
-    // Convert back to normalized coordinates
-    final double normLeft = (left - displayRect.left) / displayRect.width;
-    final double normTop = (top - displayRect.top) / displayRect.height;
-    final double normWidth = (right - left) / displayRect.width;
-    final double normHeight = (bottom - top) / displayRect.height;
+    final Rect newCropRect = Rect.fromLTRB(left, top, right, bottom);
+
+    final double normL = (newCropRect.left - displayRect.left) / displayRect.width;
+    final double normT = (newCropRect.top - displayRect.top) / displayRect.height;
+    final double normW = newCropRect.width / displayRect.width;
+    final double normH = newCropRect.height / displayRect.height;
+
+    setState(() {
+      _normalizedViewportCropRect = Rect.fromLTWH(normL, normT, normW, normH);
+    });
+
+    final double cropL_img = (newCropRect.left - imageBounds.left) / imageBounds.width;
+    final double cropT_img = (newCropRect.top - imageBounds.top) / imageBounds.height;
+    final double cropW_img = newCropRect.width / imageBounds.width;
+    final double cropH_img = newCropRect.height / imageBounds.height;
 
     widget.controller.updateNormalizedCropRect(
-      Rect.fromLTWH(normLeft, normTop, normWidth, normHeight),
+      Rect.fromLTWH(cropL_img, cropT_img, cropW_img, cropH_img),
     );
   }
 
-  void _onDragEnd(DragEndDetails details) {
+  void _onScaleEnd(ScaleEndDetails details) {
+    _isUpdatingFromGesture = false;
     setState(() {
       _activeHandle = -1;
     });
@@ -304,7 +426,7 @@ class _ImageCropViewState extends State<ImageCropView> {
           if (widget.controller.status == CropImageStatus.error) {
             return Center(
               child: Text(
-                widget.controller.errorMessage ?? 'An error occurred loading image',
+                 widget.controller.errorMessage ?? 'An error occurred loading image',
                 style: const TextStyle(color: Colors.redAccent, fontSize: 16),
               ),
             );
@@ -314,7 +436,6 @@ class _ImageCropViewState extends State<ImageCropView> {
             builder: (context, constraints) {
               final Size rotatedSize = widget.controller.getRotatedImageSize();
 
-              // Calculate how image fits inside container
               final FittedSizes fitted = applyBoxFit(
                 BoxFit.contain,
                 rotatedSize,
@@ -328,42 +449,51 @@ class _ImageCropViewState extends State<ImageCropView> {
 
               final Rect displayRect = Rect.fromLTWH(displayL, displayT, displayW, displayH);
 
-              // Scale crop rect to match current viewport size
-              final double cropL = displayRect.left + widget.controller.normalizedCropRect.left * displayRect.width;
-              final double cropT = displayRect.top + widget.controller.normalizedCropRect.top * displayRect.height;
-              final double cropW = widget.controller.normalizedCropRect.width * displayRect.width;
-              final double cropH = widget.controller.normalizedCropRect.height * displayRect.height;
+              if (_normalizedViewportCropRect == null && widget.controller.isLoaded) {
+                _normalizedViewportCropRect = widget.controller.normalizedCropRect;
+              }
+
+              // Current viewport crop window coordinates
+              final double cropL = displayRect.left + (_normalizedViewportCropRect?.left ?? 0.1) * displayRect.width;
+              final double cropT = displayRect.top + (_normalizedViewportCropRect?.top ?? 0.1) * displayRect.height;
+              final double cropW = (_normalizedViewportCropRect?.width ?? 0.8) * displayRect.width;
+              final double cropH = (_normalizedViewportCropRect?.height ?? 0.8) * displayRect.height;
 
               final Rect cropRect = Rect.fromLTWH(cropL, cropT, cropW, cropH);
 
               return GestureDetector(
-                onPanStart: (details) => _onDragStart(details, cropRect),
-                onPanUpdate: (details) => _onDragUpdate(details, cropRect, displayRect, widget.controller.aspectRatio),
-                onPanEnd: _onDragEnd,
-                child: Stack(
-                  children: [
-                    // The Centered Image Container
-                    Positioned.fromRect(
-                      rect: displayRect,
-                      child: RotatedBox(
-                        quarterTurns: widget.controller.rotation ~/ 90,
-                        child: _buildImageWidget(),
-                      ),
-                    ),
-
-                    // Painting overlay shadows, grids, and handles
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: CustomPaint(
-                          painter: CropOverlayPainter(
-                            cropRect: cropRect,
-                            displayRect: displayRect,
-                            aspectRatio: widget.controller.aspectRatio,
+                onScaleStart: (details) => _onScaleStart(details, cropRect),
+                onScaleUpdate: (details) => _onScaleUpdate(details, displayRect, widget.controller.aspectRatio),
+                onScaleEnd: _onScaleEnd,
+                child: ClipRect(
+                  child: Stack(
+                    children: [
+                      Positioned.fromRect(
+                        rect: displayRect,
+                        child: Transform(
+                          alignment: Alignment.center,
+                          transform: Matrix4.identity()
+                            ..translate(_translation.dx, _translation.dy)
+                            ..scale(_scale),
+                          child: RotatedBox(
+                            quarterTurns: widget.controller.rotation ~/ 90,
+                            child: _buildImageWidget(),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: CustomPaint(
+                            painter: CropOverlayPainter(
+                              cropRect: cropRect,
+                              displayRect: displayRect,
+                              aspectRatio: widget.controller.aspectRatio,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               );
             },

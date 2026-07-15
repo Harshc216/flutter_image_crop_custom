@@ -2,16 +2,16 @@ import 'package:flutter/material.dart';
 
 /// Design system and configuration constants for the image cropping library.
 class CropConstants {
-  // Colors (Sleek Modern Dark Palette)
-  static const Color backgroundColor = Color(0xFF121212);
-  static const Color overlayColor = Color(0x99000000); // 60% opacity black
-  static const Color cropGridColor = Color(0xCCFFFFFF); // 80% white for grid lines
-  static const Color cropGridColorSecondary = Color(0x55FFFFFF); // 33% white for grid
-  static const Color handleColor = Color(0xFF3B82F6); // Premium Vibrant Blue
-  static const Color activeColor = Color(0xFF3B82F6);
-  static const Color inactiveColor = Color(0xFF9CA3AF); // Neutral Grey
-  static const Color toolbarColor = Color(0xFF1F2937); // Dark Slate Grey
-  static const Color iconButtonColor = Colors.white;
+  // Colors (Premium Light Theme Palette)
+  static const Color backgroundColor = Color(0xFFE5E7EB); // Soft Grey
+  static const Color overlayColor = Color(0x77000000); // Semi-transparent dark mask
+  static const Color cropGridColor = Color(0xCCFFFFFF); // White grid lines
+  static const Color cropGridColorSecondary = Color(0x55FFFFFF); // Soft white grid lines
+  static const Color handleColor = Color(0xFF2563EB); // Premium Vibrant Blue
+  static const Color activeColor = Color(0xFF2563EB);
+  static const Color inactiveColor = Color(0xFF4B5563); // Charcoal/Grey
+  static const Color toolbarColor = Colors.white; // White toolbar
+  static const Color iconButtonColor = Color(0xFF374151); // Dark charcoal icons
 
   // Sizes & Tolerances
   static const double handleSize = 28.0; // Touch target area for handles
