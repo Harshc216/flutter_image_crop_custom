@@ -10,11 +10,9 @@
 
 ## 📷 Preview
 
-<!--
 <p align="center">
-  <img src="assets/cropper_preview.gif" alt="Image Cropper Preview" width="300"/>
+  <img src="assets/image_crop.gif" alt="Image Cropper Preview" width="300"/>
 </p>
--->
 
 *A premium, high-performance interactive image cropper featuring precise handle resizing, pinch-to-zoom, built-in ratio selectors, and instant GPU-backed rendering.*
 
